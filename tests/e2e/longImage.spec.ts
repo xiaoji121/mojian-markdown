@@ -1,3 +1,6 @@
+import { type Page } from '@playwright/test';
+// 测试配置给所有 @playwright/test 启动参数加了 --no-proxy-server，WebKit 不接受它。
+import { webkit } from 'playwright-core';
 import { test, expect, openEditor, openAppearance, setSource } from './fixtures';
 
 const ARTICLE = `# 长图导出
@@ -414,10 +417,148 @@ test('下载长图产出与海报同宽的 PNG', async ({ page }) => {
   expect(buffer.subarray(1, 4).toString('ascii')).toBe('PNG');
   expect(buffer.readUInt32BE(16)).toBe(1800);
   expect(buffer.readUInt32BE(20)).toBeGreaterThan(1000);
+  const ink = await pngInkBounds(page, path!);
+  // 标准档左右页边距 48px，2 倍输出后正文从约 96px 铺到对侧，并在页脚前结束
+  expect(ink.minX).toBeGreaterThan(70);
+  expect(ink.minX).toBeLessThan(160);
+  expect(ink.maxX).toBeGreaterThan(1600);
+  expect(ink.maxY).toBeGreaterThan(ink.height * 0.85);
 
   // 生成完成后弹窗自动收起
   await expect(page.locator('.longimg-overlay')).toBeHidden();
 });
+
+async function pngInkBounds(page: Page, filePath: string) {
+  const { readFileSync } = await import('node:fs');
+  const src = 'data:image/png;base64,' + readFileSync(filePath).toString('base64');
+  return page.evaluate(async (url) => {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error('png'));
+      image.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('canvas');
+    context.drawImage(image, 0, 0);
+    const { width, height } = canvas;
+    const data = context.getImageData(0, 0, width, height).data;
+    const background = [data[0], data[1], data[2]];
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        const offset = (y * width + x) * 4;
+        const diff = Math.abs(data[offset] - background[0])
+          + Math.abs(data[offset + 1] - background[1])
+          + Math.abs(data[offset + 2] - background[2]);
+        if (diff <= 24) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+    return { width, height, minX, minY, maxX, maxY };
+  }, src);
+}
+
+function expectLongImageFillsFrame(ink: { width: number; height: number; minX: number; minY: number; maxX: number; maxY: number }) {
+  // 手机档左右页边距 120 CSS px。修之前 WebKit 不放大，正文从 x=120 画到大约 x=960，
+  // 右边和下边各空出一半；放大后页边距约为 240，正文铺到对侧并在页脚后结束。
+  expect(ink.width).toBe(2160);
+  expect(ink.minX).toBeGreaterThan(180);
+  expect(ink.minX).toBeLessThan(320);
+  expect(ink.minY).toBeGreaterThan(90);
+  expect(ink.maxX).toBeGreaterThan(ink.width - 400);
+  expect(ink.maxY).toBeGreaterThan(ink.height * 0.85);
+}
+
+test.describe('手机视口导出长图', () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true
+  });
+
+  test('手机宽度的长图贴合正文，不在右侧和下方留出半张空白', async ({ page }) => {
+    await openMobileEditor(page);
+    await setSource(page, ARTICLE);
+    const path = await downloadPhoneLongImage(page);
+    expectLongImageFillsFrame(await pngInkBounds(page, path));
+  });
+});
+
+test('WebKit 手机端导出的长图贴合正文', async () => {
+  let browser;
+  try {
+    browser = await webkit.launch({ args: [] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/Executable doesn't exist|Host system is missing dependencies/.test(message)) test.skip(true, message);
+    throw error;
+  }
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+    locale: 'zh-CN'
+  });
+  const page = await context.newPage();
+  try {
+    await page.route(
+      (url) => url.hostname !== 'localhost' && url.hostname !== '127.0.0.1',
+      (route) => route.abort()
+    );
+    await openMobileEditor(page);
+    await setSource(page, ARTICLE);
+    const path = await downloadPhoneLongImage(page);
+    expectLongImageFillsFrame(await pngInkBounds(page, path));
+  } finally {
+    await browser.close();
+  }
+});
+
+async function openMobileEditor(page: Page) {
+  await page.goto('/#editor');
+  await expect.poll(async () => {
+    if (await page.locator('.md-source').isVisible()) return 'source';
+    if (await page.locator('.md-preview h1').first().isVisible()) return 'preview';
+    return '';
+  }).not.toBe('');
+  if (!(await page.locator('.md-source').isVisible())) {
+    await page.locator('.mobile-reading-nav button').last().click();
+  }
+  await expect(page.locator('.md-source')).toBeVisible();
+}
+
+async function downloadPhoneLongImage(page: Page) {
+  const editorExport = page.getByRole('button', { name: '导出', exact: true });
+  if (await editorExport.isVisible()) {
+    await editorExport.click();
+  } else {
+    await page.locator('.app-header .mobile-menu-toggle').click();
+    await page.locator('[data-mobile-action="export"]').click();
+  }
+  await page.locator('.mobile-export-primary button').filter({ hasText: '长图' }).click();
+  await page.locator('[data-longimg-width="phone"]').click();
+  await expect(page.locator('.longimg-poster')).toHaveClass(/is-phone/);
+  await expect(page.locator('.longimg-save')).toBeEnabled();
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60_000 }),
+    page.locator('.longimg-save').click()
+  ]);
+  const path = await download.path();
+  expect(path).toBeTruthy();
+  return path!;
+}
 
 test('关掉「含划线批注」后长图不带划线痕迹', async ({ page }) => {
   // 用真实鼠标手势在预览里划选一段，浮出划词工具条后打一条马克笔

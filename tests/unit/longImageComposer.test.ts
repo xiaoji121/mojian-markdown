@@ -12,6 +12,7 @@ import {
   longImageDate,
   longImageFileName,
   longImageFontSize,
+  longImageTileSvg,
   longImageWidth,
   pickLongImageScale,
   planSafeImagePages,
@@ -200,6 +201,42 @@ test('超过一页的保护区不把切点退到标题后，仍优先避开目�
 
   assert.equal(pages[0].height, 1332);
   assert.ok(pages[0].height > 1360 * 0.9, '第一页应充分利用，不能只留下标题');
+});
+
+test('切片 SVG 把位移放在 SVG 上，不给 foreignObject 里的 HTML 加 CSS transform', () => {
+  // WebKit 光栅化 SVG 图片时，会忽略 viewBox 对「带 CSS transform 的 foreignObject」的放大，
+  // 正文就以 1 CSS 像素画进输出位图的左上角。位移必须走 SVG transform，放大才作用于正文。
+  const svg = longImageTileSvg({
+    width: 1080,
+    scale: 2,
+    top: 0,
+    height: 400,
+    css: '.longimg-poster{color:red}',
+    markup: '<div class="longimg-poster"></div>'
+  });
+
+  assert.match(svg, /<svg[^>]*\swidth="2160"/);
+  assert.match(svg, /<svg[^>]*\sheight="800"/);
+  assert.match(svg, /viewBox="0 0 1080 400"/);
+  assert.match(svg, /<foreignObject[^>]*\swidth="1080"/);
+  assert.match(svg, /<foreignObject[^>]*\sheight="400"/);
+  assert.doesNotMatch(svg, /transform\s*:/);
+  assert.doesNotMatch(svg, /<g[\s>]/);
+  assert.match(svg, /<!\[CDATA\[\.longimg-poster\{color:red\}\]\]>/);
+
+  const shifted = longImageTileSvg({
+    width: 1080,
+    scale: 2,
+    top: 900,
+    height: 400,
+    css: 'a{}',
+    markup: '<div></div>'
+  });
+
+  assert.match(shifted, /<g transform="translate\(0,-900\)">/);
+  assert.match(shifted, /<foreignObject[^>]*\sheight="1300"/);
+  assert.doesNotMatch(shifted, /translateY/);
+  assert.doesNotMatch(shifted, /margin-top/);
 });
 
 test('多张分页图片打包成包含全部编号文件的 ZIP', async () => {

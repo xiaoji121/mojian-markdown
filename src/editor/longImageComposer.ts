@@ -211,6 +211,54 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+export interface LongImageTileSvgOptions {
+  /** 海报宽度（CSS px） */
+  width: number;
+  scale: number;
+  /** 该片在整张海报中的起始位置（CSS px） */
+  top: number;
+  /** 该片高度（CSS px） */
+  height: number;
+  css: string;
+  markup: string;
+}
+
+function svgLength(value: number): string {
+  if (Object.is(value, -0)) return '0';
+  if (Number.isInteger(value)) return String(value);
+  return String(Math.round(value * 1000) / 1000);
+}
+
+/**
+ * 一片切片的 SVG。viewBox 用 CSS 像素，width/height 用输出像素，
+ * 文字按输出分辨率光栅化，而不是先画小图再放大。
+ *
+ * 切片位移必须写在 SVG 的 g 上，不能写进 foreignObject 里的 CSS transform。
+ * WebKit 光栅化 SVG 图片时，会忽略 viewBox 对「带 CSS transform 的 foreignObject」
+ * 的放大，正文以 1 CSS 像素画进输出位图的左上角，手机长图就只占左上四分之一。
+ */
+export function longImageTileSvg(options: LongImageTileSvgOptions): string {
+  const scale = options.scale;
+  const top = options.top || 0;
+  const widthPx = Math.round(options.width * scale);
+  const heightPx = Math.ceil(options.height * scale);
+  const viewHeight = heightPx / scale;
+  const frame = top
+    ? { open: '<g transform="translate(0,' + svgLength(-top) + ')">', close: '</g>', height: top + viewHeight }
+    : { open: '', close: '', height: viewHeight };
+  const css = String(options.css || '').replace(/\]\]>/g, '');
+  return '<svg xmlns="http://www.w3.org/2000/svg" width="' + svgLength(widthPx) + '" height="' + svgLength(heightPx)
+    + '" viewBox="0 0 ' + svgLength(options.width) + ' ' + svgLength(viewHeight) + '">'
+    + frame.open
+    + '<foreignObject x="0" y="0" width="' + svgLength(options.width) + '" height="' + svgLength(frame.height) + '">'
+    + '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + svgLength(options.width) + 'px">'
+    + '<style><![CDATA[' + css + ']]></style>'
+    + (options.markup || '')
+    + '</div></foreignObject>'
+    + frame.close
+    + '</svg>';
+}
+
 export function planLongImageTiles(
   height: number,
   scale: number,

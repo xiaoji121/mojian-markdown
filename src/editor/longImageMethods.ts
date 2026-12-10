@@ -26,7 +26,8 @@ import {
   buildStoredZip,
   extractPosterCss,
   collectCssVariableNames,
-  cssVariableBlock
+  cssVariableBlock,
+  longImageTileSvg
 } from './longImageComposer.ts';
 import { drawLongImagePageNumber } from './longImageCanvas.ts';
 import { appendLongImageAnnotations } from './longImageAnnotations.ts';
@@ -738,21 +739,12 @@ export class LongImageMethods {
     const computed = getComputedStyle(preview || document.body);
     return (getComputedStyle(document.body).getPropertyValue('--paper-bg') || computed.backgroundColor || '').trim() || '#ffffff';
   }
-  // 一片切片 = 一张按设备像素定尺、viewBox 回到 CSS px 的 SVG：
-  // viewBox 缩放让 foreignObject 里的文字直接以输出分辨率光栅化，不是放大位图。
   // 必须走 data: URL —— Chrome 把 blob: 来源的 SVG 视为跨源，画上去的画布会被污染，
   // 随后 toBlob 直接抛 "Tainted canvases may not be exported"。
+  // 切片怎么放大、怎么位移见 longImageTileSvg：位移不能写成 CSS transform。
   _loadPosterTile(tile, options) {
     const { width, scale, css, markup } = options;
-    const widthPx = Math.round(width * scale);
-    const heightPx = Math.ceil(tile.height * scale);
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + widthPx + '" height="' + heightPx
-      + '" viewBox="0 0 ' + width + ' ' + (heightPx / scale) + '">'
-      + '<foreignObject x="0" y="0" width="100%" height="100%">'
-      + '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + width + 'px">'
-      + '<style><![CDATA[' + String(css).replace(/\]\]>/g, '') + ']]></style>'
-      + '<div style="transform:translateY(' + -tile.top + 'px)">' + markup + '</div>'
-      + '</div></foreignObject></svg>';
+    const svg = longImageTileSvg({ width, scale, top: tile.top, height: tile.height, css, markup });
     const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     return new Promise((resolve, reject) => {
       const image = new Image();
